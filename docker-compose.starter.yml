@@ -1,0 +1,82 @@
+# Zero-Sub Business OS — Self-Hosted Grist Starter (`zerosub-grist-crm-lite`)
+# Hardened single-node configuration pinned to gristlabs/grist:1.7.22.
+#
+# Quickstart:
+#   1. Create a `.env` file alongside this compose file:
+#        cat <<EOF > .env
+#        GRIST_BIND_HOST=127.0.0.1
+#        GRIST_PORT=8484
+#        APP_HOME_URL=http://localhost:8484
+#        GRIST_SESSION_SECRET=$(openssl rand -hex 32)
+#        GRIST_DEFAULT_EMAIL=owner@yourcompany.example
+#        GRIST_SANDBOX_FLAVOR=gvisor
+#        TZ=America/New_York
+#        EOF
+#        chmod 600 .env
+#   2. Start Grist:
+#        docker compose -f docker-compose.starter.yml up -d
+#   3. Open http://127.0.0.1:8484 in your browser.
+#
+# SECURITY NOTE FOR MULTI-USER / PRODUCTION DEPLOYMENTS:
+#   Standalone `grist-core` configured with `GRIST_DEFAULT_EMAIL` does NOT have a
+#   built-in password login screen. Keep `GRIST_BIND_HOST=127.0.0.1` so Grist never
+#   listens directly on `0.0.0.0`. Before inviting teammates or exposing a domain:
+#     1. Put Caddy or Traefik in front for automatic HTTPS.
+#     2. Enforce authentication at the proxy via OIDC/SAML, Cloudflare Access,
+#        Authelia, or Authentik (`GRIST_FORWARD_AUTH_HEADER` / OIDC config), and
+#        remove `GRIST_DEFAULT_EMAIL` once external auth handles user identity.
+#     3. Set `APP_HOME_URL=https://crm.yourcompany.example` to match the public URL.
+
+services:
+  grist:
+    image: gristlabs/grist:1.7.22
+    container_name: zerosub-grist-starter
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      # Loopback-only by default. Never bind 0.0.0.0 with GRIST_DEFAULT_EMAIL.
+      - "${GRIST_BIND_HOST:-127.0.0.1}:${GRIST_PORT:-8484}:8484"
+    environment:
+      PORT: "8484"
+      GRIST_SESSION_SECRET: "${GRIST_SESSION_SECRET:?Set GRIST_SESSION_SECRET in .env (e.g. openssl rand -hex 32)}"
+      GRIST_DEFAULT_EMAIL: "${GRIST_DEFAULT_EMAIL:?Set GRIST_DEFAULT_EMAIL in .env (e.g. owner@yourcompany.example)}"
+      GRIST_ORG_IN_PATH: "${GRIST_ORG_IN_PATH:-true}"
+      APP_HOME_URL: "${APP_HOME_URL:-http://localhost:8484}"
+      # Use `gvisor` on Linux hosts with XSAVE/ptrace support; switch to `pyodide`
+      # on restricted VPS/container hosts where gVisor sandboxing cannot start.
+      GRIST_SANDBOX_FLAVOR: "${GRIST_SANDBOX_FLAVOR:-gvisor}"
+      GRIST_SINGLE_ORG: "${GRIST_SINGLE_ORG:-docs}"
+      GRIST_DATA_DIR: "/persist/docs"
+      GRIST_INST_DIR: "/persist"
+      TZ: "${TZ:-America/New_York}"
+    volumes:
+      - grist_persist:/persist
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8484/status || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+volumes:
+  grist_persist:
+    driver: local
+
+# ---------------------------------------------------------------------------
+# Example Reverse Proxy Sketch (Caddy + Forward Auth / OIDC)
+# ---------------------------------------------------------------------------
+# Run Caddy on the same host (or Docker network) so TLS + auth sit in front of
+# 127.0.0.1:8484 without exposing Grist directly to the internet:
+#
+#   crm.yourcompany.example {
+#       # Example with Authelia / Authentik / Cloudflare Access forward-auth:
+#       forward_auth authelia:9091 {
+#           uri /api/authz/forward-auth
+#           copy_headers Remote-User Remote-Groups Remote-Name Remote-Email
+#       }
+#       reverse_proxy 127.0.0.1:8484
+#   }
+#
+# Pair with Grist's OIDC (`GRIST_OIDC_*`) or forward-auth environment settings
+# (`GRIST_FORWARD_AUTH_HEADER=Remote-Email`) when onboarding multiple team roles.
